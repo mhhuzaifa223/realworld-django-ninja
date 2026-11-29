@@ -474,6 +474,28 @@ class ArticleViewSetTest(TestCase):
         self._valid_timestamps_in_output_dict(response.data["article"])
         self.assertEqual(self.article.favorites.count(), 0)
 
+    def _create_tied_articles(self):
+        articles = [
+            Article.objects.create(author=self.other_user, title=f"Tie {i}", summary="s", content="c", slug=f"tie-{i}")
+            for i in range(5)
+        ]
+        Article.objects.update(created=articles[0].created)
+        return articles
+
+    def test_list_articles_with_identical_created_are_ordered_newest_id_first(self):
+        self._create_tied_articles()
+        expected = [a.slug for a in Article.objects.order_by("-id")]
+        response = self.client.get("/articles", user=self.user)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([a["slug"] for a in response.data["articles"]], expected)
+
+    def test_feed_with_identical_created_are_ordered_newest_id_first(self):
+        self._create_tied_articles()
+        expected = [a.slug for a in Article.objects.filter(author=self.other_user).order_by("-id")]
+        response = self.client.get("/articles/feed", user=self.user)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([a["slug"] for a in response.data["articles"]], expected)
+
 
 class TagViewSet(TestCase):
     def setUp(self):

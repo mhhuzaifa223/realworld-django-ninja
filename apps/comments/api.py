@@ -28,7 +28,7 @@ def _annotate_author_following(queryset, user):
 @router.get("/articles/{slug}/comments", auth=TokenAuth(pass_even=True), response={200: CommentsListOutSchema})
 def list_comments(request, slug: str) -> CommentsListOutSchema:
     article = get_or_404(Article, "article", slug=slug)
-    comments = Comment.objects.filter(article=article).select_related("author").order_by("-created")
+    comments = Comment.objects.filter(article=article).select_related("author").order_by("-created", "-id")
     comments = _annotate_author_following(comments, request.user)
 
     # Attach annotation to author objects for ProfileSchema to read
