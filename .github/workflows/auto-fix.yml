@@ -1,0 +1,89 @@
+name: Auto Fix
+
+on:
+  workflow_run:
+    workflows: ["Lint", "Typing", "Test Django SQLite", "Test Django PostgreSQL", "Deploy"]
+    types: [completed]
+    branches: [master]
+
+jobs:
+  auto-fix:
+    if: >
+      vars.AGENTS_ENABLED != 'false' &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      id-token: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FAILED_NAME: ${{ github.event.workflow_run.name }}
+      FAILED_URL: ${{ github.event.workflow_run.html_url }}
+      FAILED_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Loop guard and cost cap
+        id: guard
+        env:
+          MAX_RUNS: ${{ vars.MAX_AGENT_RUNS_PER_DAY || '10' }}
+        run: |
+          open=$(gh issue list --repo "$GITHUB_REPOSITORY" --label auto-fix --state open --json number --jq 'length')
+          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          used=0
+          for wf in claude.yml claude-code-review.yml auto-fix.yml; do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?created=>$since&per_page=100" \
+              --jq '[.workflow_runs[] | select(.conclusion != "skipped")] | length' 2>/dev/null || echo 0)
+            used=$((used + n))
+          done
+          echo "open auto-fix tickets: $open, agent runs in 24h: $used, cap: $MAX_RUNS"
+          if [ "$open" -ge 1 ] || [ "$used" -gt "$MAX_RUNS" ]; then
+            echo "allowed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open the ticket
+        id: ticket
+        if: steps.guard.outputs.allowed == 'true'
+        run: |
+          gh label create auto-fix --repo "$GITHUB_REPOSITORY" --color D93F0B --description "Opened by a failed run" 2>/dev/null || true
+          url=$(gh issue create --repo "$GITHUB_REPOSITORY" --label auto-fix \
+            --title "Auto: $FAILED_NAME failed on master ($FAILED_SHA)" \
+            --body "The workflow \"$FAILED_NAME\" failed on master at commit $FAILED_SHA. Failed run: $FAILED_URL")
+          echo "number=${url##*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository
+        if: steps.guard.outputs.allowed == 'true'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Run Claude Code
+        id: claude
+        if: steps.guard.outputs.allowed == 'true'
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            The workflow "${{ env.FAILED_NAME }}" failed on master. Failed run: ${{ env.FAILED_URL }}
+            Ticket: #${{ steps.ticket.outputs.number }}.
+            Find the cause (use the run's logs), fix it with the smallest change, add or fix a test if it is a code bug,
+            and run the Django tests. Do not change workflows, dependencies or unrelated files.
+            Open a pull request with `gh pr create` that says "Fixes #${{ steps.ticket.outputs.number }}".
+          claude_args: '--max-turns 30 --allowed-tools "Bash(gh run view *),Bash(uv lock *),Bash(uv sync *),Bash(uv run python manage.py test *),Bash(uv run ruff *),Bash(gh pr create *)"'
+          additional_permissions: |
+            actions: read
+
+      - name: Audit log
+        if: always() && steps.ticket.outputs.number != ''
+        env:
+          NUMBER: ${{ steps.ticket.outputs.number }}
+          RESULT: ${{ steps.claude.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" \
+            -f body="AUDIT | who: writing agent, started by a failed run of $FAILED_NAME | what: auto-fix, result: $RESULT | when: $(date -u +%Y-%m-%dT%H:%M:%SZ) | ticket: #$NUMBER | run: $RUN_URL"
