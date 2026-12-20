@@ -32,13 +32,35 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+      
+      - name: Cost cap (runs per 24h)
+        id: cap
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAX_RUNS: ${{ vars.MAX_AGENT_RUNS_PER_DAY || '10' }}
+        run: |
+          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          used=0
+          for wf in claude.yml claude-code-review.yml auto-fix.yml; do
+            n=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$wf/runs?created=>$since&per_page=100" \
+              --jq '[.workflow_runs[] | select(.conclusion != "skipped")] | length' 2>/dev/null || echo 0)
+            used=$((used + n))
+          done
+          echo "agent runs in last 24h (including this one): $used, cap: $MAX_RUNS"
+          if [ "$used" -gt "$MAX_RUNS" ]; then
+            echo "allowed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Cost cap reached ($used > $MAX_RUNS). Agent not started."
+          else
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Run Claude Code
         id: claude
+        if: steps.cap.outputs.allowed == 'true'
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          claude_args: '--allowed-tools "Bash(uv lock *),Bash(uv sync *),Bash(uv run python manage.py test *),Bash(gh pr create *)"'
+          claude_args: '--max-turns 30 --allowed-tools "Bash(uv lock *),Bash(uv sync *),Bash(uv run python manage.py test *),Bash(gh pr create *)"'
           additional_permissions: |
             actions: read
 
@@ -49,7 +71,7 @@ jobs:
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number }}
           ACTOR: ${{ github.actor }}
           EVENT: ${{ github.event_name }}
-          RESULT: ${{ steps.claude.outcome }}
+          RESULT: ${{ steps.cap.outputs.allowed == 'false' && 'blocked by cost cap' || steps.claude.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" \
