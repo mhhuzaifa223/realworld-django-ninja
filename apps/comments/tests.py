@@ -48,6 +48,19 @@ class CommentViewTestCase(TestCase):
         self.assertTrue(re.search(ts_regex, output_dict["createdAt"]))
         self.assertTrue(re.search(ts_regex, output_dict["updatedAt"]))
 
+    def test_comments_with_identical_created_are_ordered_newest_id_first(self):
+        Comment.objects.all().delete()
+        comments = [
+            Comment.objects.create(article=self.article_0, author=self.user_0, content=f"tie {i}") for i in range(5)
+        ]
+        Comment.objects.update(created=comments[0].created)
+        response = self.client.get(f"/articles/{self.article_0.slug}/comments")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [c["id"] for c in response.data["comments"]],
+            [c.id for c in sorted(comments, key=lambda c: c.id, reverse=True)],
+        )
+
     def test_get_comments_list_on_article_without_comment(self):
         for comment in Comment.objects.all():
             comment.delete()

@@ -39,7 +39,9 @@ def unfavorite(request: AuthedRequest, slug: str) -> dict[str, Any]:
 @router.get("/articles/feed", auth=TokenAuth(), response={200: Any, 404: Any})
 def feed(request: AuthedRequest, limit: int = 20, offset: int = 0) -> dict[str, Any]:
     followed_authors = User.objects.filter(followers=request.user)
-    queryset = Article.objects.with_favorites(request.user).filter(author__in=followed_authors).order_by("-created")
+    queryset = (
+        Article.objects.with_favorites(request.user).filter(author__in=followed_authors).order_by("-created", "-id")
+    )
     articles = list(queryset[offset : offset + limit])
     return {
         "articlesCount": queryset.count(),
@@ -60,7 +62,7 @@ def list_articles(
     queryset = queryset.filter(tags__name=tag) if tag else queryset
     queryset = queryset.filter(author__username=author) if author else queryset
     queryset = queryset.filter(favorites__username=favorited) if favorited else queryset
-    queryset = queryset.order_by("-created")
+    queryset = queryset.order_by("-created", "-id")
     articles = list(queryset[offset : offset + limit])
     return {
         "articles": [ArticleListOutSchema.from_orm(a, context={"request": request}) for a in articles],
